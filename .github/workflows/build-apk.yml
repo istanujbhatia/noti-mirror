@@ -1,17 +1,22 @@
+
 name: Build WorkSync Local APK
+
 on:
   workflow_dispatch:
   push:
     branches: [main]
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
-      - name: Extract project if uploaded as ZIP
-        shell: bash
+
+      - name: Extract project
         run: |
           if [ ! -f settings.gradle.kts ]; then
             unzip -q WorkSync-Local-GitHub-Build.zip -d project
@@ -19,17 +24,27 @@ jobs:
           else
             echo "PROJECT_DIR=." >> "$GITHUB_ENV"
           fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Test and build debug APK
+
+      - name: Test and build APK
         run: gradle -p "$PROJECT_DIR" --no-daemon testDebugUnitTest assembleDebug
+
       - uses: actions/upload-artifact@v4
         with:
           name: WorkSync-Local-debug-apk
