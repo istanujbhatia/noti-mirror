@@ -13,15 +13,23 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Stores only the user's opted-in notification snapshot, encrypted with an Android Keystore key. */
-class NotificationHistoryStore(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences("notification_history", Context.MODE_PRIVATE)
+class NotificationHistoryStore(
+    context: Context,
+    private val limit: Int = 200,
+    preferencesName: String = "notification_history",
+    private val keyAlias: String = "worksync_notification_history"
+) {
+    private val preferences = context.applicationContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
 
-    @Synchronized fun add(payload: String) {
-        val entries = read().toMutableList().apply { add(payload) }
-        while (entries.size > LIMIT) entries.removeAt(0)
+    @Synchronized fun add(payload: String, deduplicate: Boolean = false): Boolean {
+        val entries = read().toMutableList()
+        if (deduplicate && entries.contains(payload)) return false
+        entries.add(payload)
+        while (entries.size > limit) entries.removeAt(0)
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
         val encrypted = cipher.iv + cipher.doFinal(JSONArray(entries).toString().toByteArray(StandardCharsets.UTF_8))
         preferences.edit().putString(DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+        return true
     }
 
     @Synchronized fun recent(): List<String> = read()
@@ -42,16 +50,16 @@ class NotificationHistoryStore(context: Context) {
                 doFinal(ciphertext)
             }
             val array = JSONArray(String(plaintext, StandardCharsets.UTF_8))
-            (0 until array.length()).map { array.getString(it) }.takeLast(LIMIT)
+            (0 until array.length()).map { array.getString(it) }.takeLast(limit)
         }.getOrDefault(emptyList())
     }
 
     private fun key(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (keyStore.getKey(keyAlias, null) as? SecretKey)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).run {
             init(KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                keyAlias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -62,9 +70,7 @@ class NotificationHistoryStore(context: Context) {
     }
 
     private companion object {
-        const val LIMIT = 15
         const val DATA = "encrypted_history"
-        const val KEY_ALIAS = "worksync_notification_history"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_BYTES = 12

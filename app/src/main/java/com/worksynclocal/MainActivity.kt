@@ -20,11 +20,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.*
 import org.json.JSONObject
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("worksync", MODE_PRIVATE) }
@@ -55,15 +50,21 @@ class MainActivity : Activity() {
     private lateinit var receiverStatus: TextView
     private lateinit var history: LinearLayout
     private lateinit var historyCount: TextView
+    private lateinit var savedHistory: LinearLayout
+    private lateinit var savedHistoryCount: TextView
     private lateinit var diagnostics: TextView
     private lateinit var diagNetwork: TextView
+    private val savedHistoryStore by lazy { NotificationHistoryStore(this) }
+    private val receivedHistoryStore by lazy {
+        NotificationHistoryStore(this, 300, "receiver_notification_history", "worksynclocal_receiver_history")
+    }
     private var lastReceivers: List<Bridge.Receiver>? = null
-    private var notificationId = 1000
+    private var lastSenderHistoryVersion = -1L
+    private var lastReceiverHistoryVersion = -1L
+    private var lastReceiverServiceState = ""
     private var currentTab = 0
     private data class Entry(val app: String, val title: String, val body: String, val time: Long)
     private val entries = ArrayDeque<Entry>()
-    private class Connection(val socket: Socket) { val running = AtomicBoolean(true) }
-    private var connection: Connection? = null
     private val refresh = object : Runnable {
         override fun run() {
             val active = Bridge.active
@@ -72,15 +73,27 @@ class MainActivity : Activity() {
             senderAddress.text = active?.address?.hostAddress ?: ip
             senderCode.text = active?.code?.chunked(3)?.joinToString(" ") ?: "— — —   — — —"
             senderStatus.text = SenderService.state
+            if (ReceiverService.state != lastReceiverServiceState) {
+                lastReceiverServiceState = ReceiverService.state
+                receiverStatus.text = lastReceiverServiceState
+            }
             accessStatus.text = if (hasListener()) "Notification access granted" else "Notification access required"
             accessStatus.setTextColor(if (hasListener()) accent else muted)
-            enabled(startButton, active == null && connection == null)
+            enabled(startButton, active == null && !ReceiverService.active)
             enabled(stopButton, active != null)
             val list = active?.receivers() ?: emptyList()
             enabled(testButton, list.isNotEmpty())
             if (list != lastReceivers) { lastReceivers = list; renderReceivers(list) }
-            enabled(connectButton, connection == null && active == null)
-            enabled(disconnectButton, connection != null)
+            enabled(connectButton, !ReceiverService.active && active == null)
+            enabled(disconnectButton, ReceiverService.active)
+            if (lastSenderHistoryVersion != WorkNotificationListener.savedHistoryVersion) {
+                lastSenderHistoryVersion = WorkNotificationListener.savedHistoryVersion
+                renderSavedHistory(savedHistoryStore.recent())
+            }
+            if (lastReceiverHistoryVersion != ReceiverService.historyVersion) {
+                lastReceiverHistoryVersion = ReceiverService.historyVersion
+                loadReceivedHistory()
+            }
             diagNetwork.text = "Local Wi-Fi: $ip\nTCP port: ${Bridge.PORT}\nSender: ${SenderService.state}\nReceiver: ${receiverStatus.text}"
             diagnostics.text = Diagnostics.text()
             handler.postDelayed(this, 600)
@@ -219,18 +232,21 @@ class MainActivity : Activity() {
             setPadding(0, dp(7), 0, 0)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean("includeText", checked).apply()
-                if (!checked) NotificationHistoryStore(this@MainActivity).clear()
+                if (!checked) {
+                    savedHistoryStore.clear()
+                    WorkNotificationListener.savedHistoryVersion++
+                }
             }
         })
         val historyCheck = CheckBox(this).apply {
-            text = "Save and send the last 15 notifications to new receivers"
+            text = "Save and send the last 200 notifications to new receivers"
             setTextColor(ink); isChecked = prefs.getBoolean("saveAndSendHistory", false)
             setPadding(0, dp(7), 0, 0)
             setOnCheckedChangeListener { button, checked ->
                 if (checked) {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Save notification history?")
-                        .setMessage("WorkSync will keep up to 15 notifications encrypted on this phone. When a receiver pairs, it will send those saved notifications over the encrypted Wi-Fi connection. Live notifications continue to be shared while the sender is running.")
+                        .setMessage("WorkSync will keep up to 200 notifications encrypted on this phone. When a receiver pairs, it will send those saved notifications over the encrypted Wi-Fi connection. Live notifications continue to be shared while the sender is running.")
                         .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
                         .setPositiveButton("Allow") { _, _ ->
                             prefs.edit().putBoolean("saveAndSendHistory", true).apply()
@@ -240,7 +256,8 @@ class MainActivity : Activity() {
                         .show()
                 } else {
                     prefs.edit().putBoolean("saveAndSendHistory", false).apply()
-                    NotificationHistoryStore(this@MainActivity).clear()
+                    savedHistoryStore.clear()
+                    WorkNotificationListener.savedHistoryVersion++
                     Bridge.active?.setSendSavedHistory(false)
                 }
             }
@@ -257,6 +274,15 @@ class MainActivity : Activity() {
             Toast.makeText(this, if (queued) "Test sent to receiver queues" else "No connected receiver", Toast.LENGTH_SHORT).show()
         }
         stopButton = action(controls, "Stop sender", false) { stopService(Intent(this, SenderService::class.java)) }
+        val savedSection = section(body, "Saved notifications")
+        savedHistoryCount = label("0 / 200 recent", 14f, muted, true); savedSection.addView(savedHistoryCount)
+        action(savedSection, "Clear saved notifications", false) {
+            savedHistoryStore.clear()
+            WorkNotificationListener.savedHistoryVersion++
+            renderSavedHistory(emptyList())
+        }
+        savedHistory = vertical(); savedSection.addView(savedHistory)
+        renderSavedHistory(savedHistoryStore.recent())
         val devices = section(body, "Connected receivers")
         receiverCount = label("0 of ${Bridge.MAX_RECEIVERS}", 14f, muted, true); devices.addView(receiverCount)
         receiverList = vertical(); devices.addView(receiverList)
@@ -276,6 +302,35 @@ class MainActivity : Activity() {
             receiverList.addView(row)
         }
     }
+    private fun entry(payload: String): Entry? = runCatching {
+        val obj = JSONObject(payload)
+        Entry(obj.optString("app", "App"), obj.optString("title", "Notification"),
+            obj.optString("text"), obj.optLong("time", System.currentTimeMillis()))
+    }.getOrNull()
+    private fun renderSavedHistory(payloads: List<String>) {
+        savedHistoryCount.text = "${payloads.size} / 200 saved"
+        savedHistory.removeAllViews()
+        if (payloads.isEmpty()) {
+            savedHistory.addView(label("New notifications are saved here when history sharing is enabled."))
+            return
+        }
+        payloads.asReversed().forEach { payload ->
+            val item = entry(payload) ?: return@forEach
+            val row = vertical().apply {
+                background = shape(canvas, 12)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            row.addView(label(item.app + "  ·  " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(item.time)), 12f, accent, true))
+            row.addView(label(item.title, 16f, ink, true))
+            if (item.body.isNotBlank()) row.addView(label(item.body, 14f, ink))
+            savedHistory.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+    }
+    private fun loadReceivedHistory() {
+        entries.clear()
+        receivedHistoryStore.recent().asReversed().forEach { payload -> entry(payload)?.let(entries::addLast) }
+        renderHistory()
+    }
     private fun receiverScreen(): ScrollView {
         val body = vertical()
         val pair = section(body, "Connect to sender")
@@ -288,17 +343,20 @@ class MainActivity : Activity() {
         disconnectButton = action(pair, "Disconnect", false) { disconnect("Disconnected") }
         enabled(disconnectButton, false)
         val inbox = section(body, "Received notifications")
-        historyCount = label("0 / 50", 14f, muted, true); inbox.addView(historyCount)
+        historyCount = label("0 / 300", 14f, muted, true); inbox.addView(historyCount)
         action(inbox, "Clear notifications", false) {
+            receivedHistoryStore.clear()
+            ReceiverService.historyVersion++
             entries.clear(); renderHistory()
-            for (id in 1001..notificationId) manager.cancel(id)
+            for (id in 1001..1300) manager.cancel(id)
         }
         history = vertical(); inbox.addView(history)
-        renderHistory()
+        lastReceiverHistoryVersion = ReceiverService.historyVersion
+        loadReceivedHistory()
         return page(body)
     }
     private fun renderHistory() {
-        historyCount.text = "${entries.size} / 50 recent"
+        historyCount.text = "${entries.size} / 300 recent"
         history.removeAllViews()
         if (entries.isEmpty()) { history.addView(label("New notifications appear here after connecting.")); return }
         entries.forEach { item ->
@@ -335,7 +393,7 @@ class MainActivity : Activity() {
         manager.isNotificationListenerAccessGranted(ComponentName(this, WorkNotificationListener::class.java))
 
     private fun requestStartSender() {
-        if (connection != null || Bridge.active != null) return
+        if (ReceiverService.active || Bridge.active != null) return
         if (Wifi.link(this) == null) {
             Diagnostics.add("Sender: no private Wi-Fi IPv4 address.")
             Toast.makeText(this, "Connect to private Wi-Fi first", Toast.LENGTH_LONG).show(); return
@@ -357,7 +415,7 @@ class MainActivity : Activity() {
             }.show()
     }
     private fun connect() {
-        if (Bridge.active != null || connection != null) return
+        if (Bridge.active != null || ReceiverService.active) return
         val link = Wifi.link(this) ?: run {
             receiverStatus.text = "Connect to private Wi-Fi first."
             Diagnostics.add("Receiver: no private Wi-Fi IPv4 address."); return
@@ -377,81 +435,27 @@ class MainActivity : Activity() {
             receiverStatus.text = "Allow alerts, then tap Connect again."; return
         }
         prefs.edit().putString("host", address.hostAddress).apply()
-        val socket = try { link.network.socketFactory.createSocket() } catch (_: Exception) {
-            receiverStatus.text = "Wi-Fi socket unavailable."
-            Diagnostics.add("Receiver: Wi-Fi socket unavailable."); return
-        }
-        val current = Connection(socket)
-        connection = current
-        pin.text.clear()
         receiverStatus.text = "Connecting…"
-        enabled(connectButton, false); enabled(disconnectButton, true)
         Diagnostics.add("Receiver: connecting from ${link.address.hostAddress} to ${address.hostAddress}:${Bridge.PORT}")
-        Thread({
-            var stage = "TCP connection"
-            try {
-                socket.connect(InetSocketAddress(address, Bridge.PORT), 6000)
-                Diagnostics.add("Receiver: TCP connected.")
-                stage = "Pairing"
-                socket.soTimeout = 18000
-                val input = DataInputStream(socket.getInputStream())
-                val out = DataOutputStream(socket.getOutputStream())
-                val session = Wire.client(input, out, code)
-                stage = "Notification transfer"
-                socket.soTimeout = 15000
-                Diagnostics.add("Receiver: authenticated encrypted session established.")
-                runOnUiThread { if (connection === current) receiverStatus.text = "Connected · encrypted" }
-                while (current.running.get()) {
-                    val packet = session.read(input)
-                    session.write(out, "ACK")
-                    if (packet.isEmpty()) continue
-                    val obj = JSONObject(packet)
-                    val item = Entry(obj.optString("app", "App"), obj.optString("title", "Notification"),
-                        obj.optString("text"), obj.optLong("time", System.currentTimeMillis()))
-                    Diagnostics.add("Receiver: notification received.")
-                    runOnUiThread {
-                        if (connection === current) {
-                            entries.addFirst(item)
-                            while (entries.size > 50) entries.removeLast()
-                            renderHistory()
-                            if (permission()) manager.notify(++notificationId,
-                                Notification.Builder(this, "mirrors").setSmallIcon(android.R.drawable.ic_dialog_info)
-                                    .setContentTitle("${item.app} · ${item.title}").setContentText(item.body)
-                                    .setStyle(Notification.BigTextStyle().bigText(item.body))
-                                    .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).build())
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                if (current.running.get()) {
-                    val message = Diagnostics.explain(e, stage)
-                    Diagnostics.add("Receiver: $message")
-                    runOnUiThread { if (connection === current) receiverStatus.text = message }
-                }
-            } finally {
-                current.running.set(false)
-                runCatching { socket.close() }
-                runOnUiThread {
-                    if (connection === current) {
-                        connection = null
-                        if (receiverStatus.text.toString().startsWith("Connected")) receiverStatus.text = "Disconnected"
-                    }
-                }
-            }
-        }, "worksync-receiver").start()
+        val intent = Intent(this, ReceiverService::class.java)
+            .setAction(ReceiverService.ACTION_CONNECT)
+            .putExtra(ReceiverService.EXTRA_HOST, address.hostAddress)
+            .putExtra(ReceiverService.EXTRA_CODE, code)
+        pin.text.clear()
+        try { startForegroundService(intent) }
+        catch (e: Exception) {
+            receiverStatus.text = Diagnostics.explain(e, "Start receiver")
+            Diagnostics.add("Receiver: " + Diagnostics.explain(e, "Start receiver"))
+        }
     }
     private fun disconnect(message: String) {
-        val old = connection
-        connection = null
-        old?.running?.set(false)
-        runCatching { old?.socket?.close() }
-        if (old != null) Diagnostics.add("Receiver disconnected locally.")
+        stopService(Intent(this, ReceiverService::class.java))
+        Diagnostics.add("Receiver disconnected locally.")
         receiverStatus.text = message
     }
     override fun onStart() { super.onStart(); handler.post(refresh) }
     override fun onStop() {
         handler.removeCallbacks(refresh)
-        if (connection != null) disconnect("Receiver paused. Tap Connect to resume.")
         pin.text.clear()
         super.onStop()
     }

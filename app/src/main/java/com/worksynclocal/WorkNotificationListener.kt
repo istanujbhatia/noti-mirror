@@ -6,6 +6,10 @@ import android.service.notification.StatusBarNotification
 import org.json.JSONObject
 
 class WorkNotificationListener : NotificationListenerService() {
+    companion object {
+        @Volatile var savedHistoryVersion = 0L
+    }
+
     private val historyStore by lazy { NotificationHistoryStore(this) }
 
     override fun onListenerConnected() { super.onListenerConnected(); Diagnostics.add("Android notification listener connected.") }
@@ -25,6 +29,7 @@ class WorkNotificationListener : NotificationListenerService() {
 
     private fun saveHistoryItem(item: String) {
         runCatching { historyStore.add(item) }
+            .onSuccess { savedHistoryVersion++ }
             .onFailure { Diagnostics.add("Sender: could not save notification history.") }
     }
 

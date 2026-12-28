@@ -33,7 +33,7 @@ class Bridge(
     val listeningPort: Int get() = server.localPort
     data class Receiver(val id: String, val ip: String, val since: Long)
     private class Client(val info: Receiver, val socket: Socket) {
-        val queue = ArrayBlockingQueue<String>(100)
+        val queue = ArrayBlockingQueue<String>(400)
     }
     private val clients = ConcurrentHashMap<String, Client>()
     private val pending = ConcurrentHashMap.newKeySet<Socket>()
