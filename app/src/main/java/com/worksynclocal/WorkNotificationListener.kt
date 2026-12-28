@@ -6,6 +6,8 @@ import android.service.notification.StatusBarNotification
 import org.json.JSONObject
 
 class WorkNotificationListener : NotificationListenerService() {
+    override fun onListenerConnected() { super.onListenerConnected(); Diagnostics.add("Android notification listener connected.") }
+    override fun onListenerDisconnected() { Diagnostics.add("Android notification listener disconnected."); super.onListenerDisconnected() }
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val bridge = Bridge.active ?: return
         if (sbn.packageName == packageName || sbn.notification.visibility == Notification.VISIBILITY_SECRET) return
@@ -19,9 +21,9 @@ class WorkNotificationListener : NotificationListenerService() {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
         }.getOrDefault(sbn.packageName).take(128)
         val includeText = getSharedPreferences("worksync", MODE_PRIVATE).getBoolean("includeText", false)
-        bridge.offer(JSONObject().put("app", app)
+        if (bridge.offer(JSONObject().put("app", app)
             .put("title", if (includeText) title else "New notification")
             .put("text", if (includeText) body else "")
-            .put("time", sbn.postTime).toString())
+            .put("time", sbn.postTime).toString())) Diagnostics.add("Sender: notification queued.")
     }
 }

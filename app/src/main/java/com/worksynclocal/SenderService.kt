@@ -27,12 +27,10 @@ class SenderService : Service() {
         if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
         if (bridge != null) return START_NOT_STICKY
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Active sharing", NotificationManager.IMPORTANCE_LOW))
-        startForeground(451, notice("Starting Wi-Fi sender"))
         try {
-            val link = Wifi.link(this) ?: error("Connect to private Wi-Fi first")
-            val token = getSharedPreferences("worksync", MODE_PRIVATE).getString("token", null)
-                ?: error("Create a pairing key first")
-            val instance = Bridge(link.address, Wire.key(token)) { message ->
+            startForeground(451, notice("Starting Wi-Fi sender"))
+            val link = Wifi.link(this) ?: run { state = "Could not start sender: Wi-Fi has no private IPv4 address"; Diagnostics.add(state); stopSelf(); return START_NOT_STICKY }
+            val instance = Bridge(link.address) { message ->
                 state = message
                 manager.notify(451, notice(message))
             }
@@ -41,13 +39,15 @@ class SenderService : Service() {
             state = "Waiting for receiver"
             instance.start()
         } catch (e: Exception) {
-            state = "Could not start sender: ${e.message}"
+            state = "Could not start sender: " + Diagnostics.explain(e, "Start sender")
+            Diagnostics.add(state)
             stopSelf()
         }
         return START_NOT_STICKY
     }
     override fun onDestroy() {
         Bridge.active = null
+        Diagnostics.add("Sender stopped.")
         bridge?.stop()
         bridge = null
         if (!state.startsWith("Could not")) state = "Sender stopped"
