@@ -61,7 +61,7 @@ class WireTest {
         } finally { listener.close(); pool.shutdownNow() }
     }
     @Test fun multipleReceiversReceiveSameBroadcast() {
-        val bridge = Bridge(InetAddress.getByName("127.0.0.1") as Inet4Address, 0) {}
+        val bridge = Bridge(InetAddress.getByName("127.0.0.1") as Inet4Address, 0, status = {})
         val pool = Executors.newFixedThreadPool(2)
         val ready = java.util.concurrent.CountDownLatch(2)
         bridge.start()
