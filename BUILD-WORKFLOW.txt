@@ -19,7 +19,9 @@ jobs:
           else
             echo "PROJECT_DIR=." >> "$GITHUB_ENV"
           fi
-      - uses: actions/setup-java@v4
+            - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
         with:
           distribution: temurin
           java-version: '17'
