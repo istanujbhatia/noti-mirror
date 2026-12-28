@@ -215,10 +215,38 @@ class MainActivity : Activity() {
         action(controls, "Enable notification access", false) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         controls.addView(CheckBox(this).apply {
             text = "Include notification titles and message text"
-            setTextColor(ink); isChecked = prefs.getBoolean("includeText", false)
+            setTextColor(ink); isChecked = prefs.getBoolean("includeText", true)
             setPadding(0, dp(7), 0, 0)
-            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("includeText", checked).apply() }
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("includeText", checked).apply()
+                if (!checked) NotificationHistoryStore(this@MainActivity).clear()
+            }
         })
+        val historyCheck = CheckBox(this).apply {
+            text = "Save and send the last 15 notifications to new receivers"
+            setTextColor(ink); isChecked = prefs.getBoolean("saveAndSendHistory", false)
+            setPadding(0, dp(7), 0, 0)
+            setOnCheckedChangeListener { button, checked ->
+                if (checked) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Save notification history?")
+                        .setMessage("WorkSync will keep up to 15 notifications encrypted on this phone. When a receiver pairs, it will send those saved notifications over the encrypted Wi-Fi connection. Live notifications continue to be shared while the sender is running.")
+                        .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
+                        .setPositiveButton("Allow") { _, _ ->
+                            prefs.edit().putBoolean("saveAndSendHistory", true).apply()
+                            Bridge.active?.setSendSavedHistory(true)
+                        }
+                        .setCancelable(false)
+                        .show()
+                } else {
+                    prefs.edit().putBoolean("saveAndSendHistory", false).apply()
+                    NotificationHistoryStore(this@MainActivity).clear()
+                    Bridge.active?.setSendSavedHistory(false)
+                }
+            }
+        }
+        controls.addView(historyCheck)
+        controls.addView(label("Saved history is encrypted on this phone. Turn the option off to delete it. New notifications are shared live while the sender is running.", 12f))
         controls.addView(label("Only share notifications you are authorized to transfer.", 12f))
         startButton = action(controls, "Start sender") { requestStartSender() }
         testButton = action(controls, "Send test notification", false) {

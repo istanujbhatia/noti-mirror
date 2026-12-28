@@ -14,7 +14,12 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /** Independent encrypted sessions, each with its own bounded outgoing queue. */
-class Bridge(val address: Inet4Address, port: Int = PORT, private val status: (String) -> Unit) {
+class Bridge(
+    val address: Inet4Address,
+    port: Int = PORT,
+    private val status: (String) -> Unit,
+    private val savedNotificationSnapshot: () -> List<String> = { emptyList() }
+) {
     companion object {
         const val PORT = 45872
         const val MAX_RECEIVERS = 8
@@ -32,6 +37,7 @@ class Bridge(val address: Inet4Address, port: Int = PORT, private val status: (S
     }
     private val clients = ConcurrentHashMap<String, Client>()
     private val pending = ConcurrentHashMap.newKeySet<Socket>()
+    private var sendSavedHistory = false
     private val slots = Semaphore(MAX_RECEIVERS)
     private val attempts = ArrayDeque<Long>()
     private val pool = Executors.newFixedThreadPool(MAX_RECEIVERS)
@@ -93,7 +99,13 @@ class Bridge(val address: Inet4Address, port: Int = PORT, private val status: (S
                 socket.soTimeout = 10000
                 val client = Client(Receiver(id, socket.inetAddress.hostAddress ?: "Unknown", System.currentTimeMillis()), socket)
                 // Register only after proof of the six-digit code. Track pending until registration is done.
-                clients[id] = client
+                synchronized(this) {
+                    val initialNotifications = if (sendSavedHistory) {
+                        runCatching { savedNotificationSnapshot() }.getOrDefault(emptyList())
+                    } else emptyList()
+                    clients[id] = client
+                    initialNotifications.forEach { client.queue.offer(it) }
+                }
                 pending.remove(socket)
                 if (server.isClosed) return
                 stage = "Notification transfer"
@@ -116,7 +128,14 @@ class Bridge(val address: Inet4Address, port: Int = PORT, private val status: (S
         }
     }
     fun disconnect(id: String) { clients[id]?.let { runCatching { it.socket.close() } } }
-    fun offer(payload: String): Boolean {
+    @Synchronized fun setSendSavedHistory(enabled: Boolean) { sendSavedHistory = enabled }
+    @Synchronized fun offerNotification(payload: String, afterOffer: (() -> Unit)? = null): Boolean {
+        val delivered = offerToClients(payload)
+        afterOffer?.invoke()
+        return delivered
+    }
+    @Synchronized fun offer(payload: String): Boolean = offerToClients(payload)
+    private fun offerToClients(payload: String): Boolean {
         var delivered = false
         clients.values.forEach {
             if (it.queue.offer(payload)) delivered = true

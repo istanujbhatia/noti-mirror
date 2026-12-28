@@ -30,9 +30,12 @@ class SenderService : Service() {
         try {
             startForeground(451, notice("Starting Wi-Fi sender"))
             val link = Wifi.link(this) ?: run { state = "Could not start sender: Wi-Fi has no private IPv4 address"; Diagnostics.add(state); stopSelf(); return START_NOT_STICKY }
-            val instance = Bridge(link.address) { message ->
+            val instance = Bridge(link.address, status = { message ->
                 if (bridge != null) { state = message; manager.notify(451, notice(message)) }
-            }
+            }, savedNotificationSnapshot = NotificationHistoryStore(this)::recent)
+            instance.setSendSavedHistory(
+                getSharedPreferences("worksync", MODE_PRIVATE).getBoolean("saveAndSendHistory", false)
+            )
             bridge = instance
             Bridge.active = instance
             state = "Waiting for receiver"
