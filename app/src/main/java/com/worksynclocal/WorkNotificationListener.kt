@@ -1,0 +1,27 @@
+package com.worksynclocal
+
+import android.app.Notification
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import org.json.JSONObject
+
+class WorkNotificationListener : NotificationListenerService() {
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        val bridge = Bridge.active ?: return
+        if (sbn.packageName == packageName || sbn.notification.visibility == Notification.VISIBILITY_SECRET) return
+        if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        val extras = sbn.notification.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().take(256)
+        val body = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty().take(1800)
+        if (title.isBlank() && body.isBlank()) return
+        val app = runCatching {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
+        }.getOrDefault(sbn.packageName).take(128)
+        val includeText = getSharedPreferences("worksync", MODE_PRIVATE).getBoolean("includeText", false)
+        bridge.offer(JSONObject().put("app", app)
+            .put("title", if (includeText) title else "New notification")
+            .put("text", if (includeText) body else "")
+            .put("time", sbn.postTime).toString())
+    }
+}
