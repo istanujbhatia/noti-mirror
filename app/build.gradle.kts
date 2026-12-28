@@ -9,8 +9,8 @@ android {
         applicationId = "com.worksynclocal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -18,4 +18,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 }
-dependencies { testImplementation("junit:junit:4.13.2") }
+dependencies {
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.87")
+    testImplementation("junit:junit:4.13.2")
+}

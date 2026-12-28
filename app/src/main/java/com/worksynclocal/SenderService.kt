@@ -9,7 +9,7 @@ class SenderService : Service() {
         @Volatile var state = "Sender stopped"
         const val CHANNEL = "worksync_service"
     }
-    private var bridge: Bridge? = null
+    @Volatile private var bridge: Bridge? = null
     private val manager by lazy { getSystemService(NotificationManager::class.java) }
     private fun notice(message: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
@@ -31,8 +31,7 @@ class SenderService : Service() {
             startForeground(451, notice("Starting Wi-Fi sender"))
             val link = Wifi.link(this) ?: run { state = "Could not start sender: Wi-Fi has no private IPv4 address"; Diagnostics.add(state); stopSelf(); return START_NOT_STICKY }
             val instance = Bridge(link.address) { message ->
-                state = message
-                manager.notify(451, notice(message))
+                if (bridge != null) { state = message; manager.notify(451, notice(message)) }
             }
             bridge = instance
             Bridge.active = instance
@@ -48,8 +47,9 @@ class SenderService : Service() {
     override fun onDestroy() {
         Bridge.active = null
         Diagnostics.add("Sender stopped.")
-        bridge?.stop()
+        val instance = bridge
         bridge = null
+        instance?.stop()
         if (!state.startsWith("Could not")) state = "Sender stopped"
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
